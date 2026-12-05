@@ -233,4 +233,81 @@ async function listarPublicacionesInstagram({ limit = 24, after = '', refresh = 
   }
 }
 
-module.exports = { listarPublicacionesInstagram };
+function normalizarHistoria(item, idx) {
+  const base = normalizarPost(item, idx);
+  const tipo = String(item.media_type || 'IMAGE').toUpperCase();
+  return {
+    ...base,
+    esHistoria: true,
+    mediaType: tipo === 'VIDEO' ? 'HISTORIA · VIDEO' : 'HISTORIA · FOTO',
+    tituloCorto: item.caption ? base.tituloCorto : `Historia activa #${idx + 1}`,
+  };
+}
+
+async function consultarHistoriasConInstagramLogin({ token, limit }) {
+  const headers = { Authorization: `Bearer ${token}` };
+  const params = new URLSearchParams({
+    fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp',
+    limit: String(limit),
+  });
+  const res = await fetchJson(`https://graph.instagram.com/${GRAPH_VERSION}/me/stories?${params.toString()}`, headers);
+  if (!res.ok) return { ok: false, ...explicarErrorMeta(res.json, res.status) };
+  const raw = Array.isArray(res.json?.data) ? res.json.data : [];
+  return { ok: true, modo: 'instagram_login', stories: raw.map(normalizarHistoria) };
+}
+
+async function consultarHistoriasConFacebookLogin({ token, limit }) {
+  const qs = `access_token=${encodeURIComponent(token)}`;
+  const cuentaRes = await fetchJson(`https://graph.facebook.com/${GRAPH_VERSION}/me?fields=instagram_business_account{id}&${qs}`);
+  if (!cuentaRes.ok) return { ok: false, ...explicarErrorMeta(cuentaRes.json, cuentaRes.status) };
+  const igId = cuentaRes.json?.instagram_business_account?.id;
+  if (!igId) return { ok: false, codigo: 'SIN_CUENTA_IG', error: 'No se encontró una cuenta de Instagram Business vinculada.' };
+
+  const params = new URLSearchParams({
+    fields: 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp',
+    limit: String(limit),
+    access_token: token,
+  });
+  const res = await fetchJson(`https://graph.facebook.com/${GRAPH_VERSION}/${igId}/stories?${params.toString()}`);
+  if (!res.ok) return { ok: false, ...explicarErrorMeta(res.json, res.status) };
+  const raw = Array.isArray(res.json?.data) ? res.json.data : [];
+  return { ok: true, modo: 'facebook_login', stories: raw.map(normalizarHistoria) };
+}
+
+async function listarHistoriasInstagram({ limit = 24, refresh = false } = {}) {
+  const limiteSeguro = Math.min(Math.max(parseInt(limit, 10) || 24, 1), 50);
+  const igToken = (process.env.INSTAGRAM_ACCESS_TOKEN || '').trim();
+  const fbToken = (process.env.MESSENGER_PAGE_ACCESS_TOKEN || '').trim();
+
+  if (!igToken && !fbToken) {
+    return {
+      ok: false,
+      codigo: 'FALTA_TOKEN',
+      error: 'Este servidor no tiene configurado INSTAGRAM_ACCESS_TOKEN (ni MESSENGER_PAGE_ACCESS_TOKEN) en las variables de entorno.',
+    };
+  }
+
+  const cacheKey = `stories:${igToken ? 'ig' : 'fb'}:${limiteSeguro}`;
+  if (!refresh) {
+    const guardado = cache.get(cacheKey);
+    if (guardado && guardado.exp > Date.now()) {
+      return { ...guardado.data, desdeCache: true };
+    }
+  }
+
+  try {
+    const resultado = igToken
+      ? await consultarHistoriasConInstagramLogin({ token: igToken, limit: limiteSeguro })
+      : await consultarHistoriasConFacebookLogin({ token: fbToken, limit: limiteSeguro });
+
+    if (resultado.ok) {
+      cache.set(cacheKey, { exp: Date.now() + CACHE_TTL_MS, data: resultado });
+    }
+    return resultado;
+  } catch (err) {
+    console.error('[INSTAGRAM STORIES] Error de red:', err.message);
+    return { ok: false, codigo: 'ERROR_RED', error: `No se pudo conectar con Meta: ${err.message}` };
+  }
+}
+
+module.exports = { listarPublicacionesInstagram, listarHistoriasInstagram };

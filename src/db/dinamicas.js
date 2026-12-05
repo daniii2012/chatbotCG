@@ -11,6 +11,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const MODOS_COINCIDENCIA = ['contiene', 'exacta', 'cualquiera'];
+const TIPOS_ORIGEN = ['post', 'story'];
 const DEFAULT_MAX_REINTENTOS = 3;
 
 const normalizarPalabra = (s) => String(s || '')
@@ -66,8 +67,10 @@ function validarDinamica(body) {
 
   const mediaId = limpiarTexto(body.mediaId, 80);
   if (!mediaId) {
-    return { ok: false, error: 'Debes seleccionar una publicación de Instagram (o la opción Global).' };
+    return { ok: false, error: 'Debes seleccionar una publicación o historia de Instagram.' };
   }
+
+  const tipoOrigen = (body.tipoOrigen === 'story' || mediaId === '*story') ? 'story' : 'post';
 
   const nombre = limpiarTexto(body.nombre, 120);
   if (nombre.length < 2) {
@@ -77,6 +80,13 @@ function validarDinamica(body) {
   const modoCoincidencia = MODOS_COINCIDENCIA.includes(body.modoCoincidencia)
     ? body.modoCoincidencia
     : 'contiene';
+
+  if (tipoOrigen === 'story' && mediaId === '*story' && modoCoincidencia === 'cualquiera') {
+    return {
+      ok: false,
+      error: 'En "Cualquier historia" debes definir al menos una palabra clave para no interferir con los mensajes normales dirigidos a Gavi.',
+    };
+  }
 
   const rawPalabras = Array.isArray(body.palabrasClave)
     ? body.palabrasClave
@@ -95,7 +105,8 @@ function validarDinamica(body) {
     .filter(Boolean)
     .slice(0, 10);
 
-  if (!respuestasComentario.length) {
+  // En Historias no existen comentarios públicos, así que respuestasComentario es opcional
+  if (tipoOrigen !== 'story' && !respuestasComentario.length) {
     return { ok: false, error: 'Agrega al menos una respuesta pública al comentario.' };
   }
 
@@ -123,8 +134,9 @@ function validarDinamica(body) {
     maxReintentosSeguir = n;
   }
 
-  // Paso 6: mensaje principal (obligatorio)
-  const maxEnlacesPrincipal = pedirSeguir ? 6 : 3;
+  // Paso 6: mensaje principal (obligatorio). En historias ya existe ventana de 24 h abierta.
+  const esPrivateReplyUnico = tipoOrigen !== 'story' && !pedirSeguir;
+  const maxEnlacesPrincipal = esPrivateReplyUnico ? 3 : 6;
   const resEnlaces = validarListaEnlaces(body.enlaces, {
     max: maxEnlacesPrincipal,
     etiqueta: 'el mensaje principal (Paso 6)',
@@ -136,7 +148,7 @@ function validarDinamica(body) {
   if (!mensajeEntregaRaw) {
     return { ok: false, error: 'Escribe el mensaje principal (Paso 6) que se enviará por DM.' };
   }
-  const limiteMensaje = !pedirSeguir && enlaces.length > 0 ? 640 : 1000;
+  const limiteMensaje = esPrivateReplyUnico && enlaces.length > 0 ? 640 : 1000;
   if (mensajeEntregaRaw.length > limiteMensaje) {
     return {
       ok: false,
@@ -180,6 +192,7 @@ function validarDinamica(body) {
   return {
     ok: true,
     valor: {
+      tipoOrigen,
       mediaId,
       mediaInfo: sanitizarMediaInfo(body.mediaInfo),
       nombre,
@@ -264,7 +277,17 @@ function almacenArchivo() {
       async activasParaMedia(mediaId) {
         const ahora = new Date();
         return clonar(leer().dinamicas).filter(
-          (d) => (d.mediaId === mediaId || d.mediaId === '*') && estaVigente(d, ahora)
+          (d) => (d.tipoOrigen || 'post') !== 'story'
+            && (d.mediaId === mediaId || d.mediaId === '*')
+            && estaVigente(d, ahora)
+        );
+      },
+      async activasParaHistoria(storyId) {
+        const ahora = new Date();
+        return clonar(leer().dinamicas).filter(
+          (d) => d.tipoOrigen === 'story'
+            && (d.mediaId === storyId || d.mediaId === '*story')
+            && estaVigente(d, ahora)
         );
       },
       async crear(doc) {
@@ -357,6 +380,7 @@ function almacenMongo() {
   }, { _id: false });
 
   const dinamicaSchema = new mongoose.Schema({
+    tipoOrigen: { type: String, enum: TIPOS_ORIGEN, default: 'post', index: true },
     mediaId: { type: String, required: true, index: true },
     mediaInfo: { type: mongoose.Schema.Types.Mixed, default: null },
     nombre: { type: String, required: true },
@@ -420,7 +444,17 @@ function almacenMongo() {
       async activasParaMedia(mediaId) {
         const docs = await DinamicaInstagram.find({
           activa: true,
+          tipoOrigen: { $ne: 'story' },
           mediaId: { $in: [mediaId, '*'] },
+        }).lean();
+        const ahora = new Date();
+        return docs.filter((d) => estaVigente(d, ahora)).map(normDoc);
+      },
+      async activasParaHistoria(storyId) {
+        const docs = await DinamicaInstagram.find({
+          activa: true,
+          tipoOrigen: 'story',
+          mediaId: { $in: [storyId, '*story'] },
         }).lean();
         const ahora = new Date();
         return docs.filter((d) => estaVigente(d, ahora)).map(normDoc);
