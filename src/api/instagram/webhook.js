@@ -78,14 +78,27 @@ async function manejar(body) {
       }
 
       // 3. Respuesta a una Historia de IG: solo se intercepta si coincide con una dinámica activa de historias
-      if (ev.message.reply_to?.story?.id && texto.trim()) {
+      if (texto.trim()) {
+        const storyRef = ev.message.reply_to?.story || null;
+        console.log('[INSTAGRAM DINAMICAS] DM entrante:', JSON.stringify({
+          messageKeys: Object.keys(ev.message),
+          replyToKeys: ev.message.reply_to ? Object.keys(ev.message.reply_to) : [],
+          storyKeys: storyRef ? Object.keys(storyRef) : [],
+          storyId: storyRef?.id || null,
+          tieneStoryUrl: Boolean(storyRef?.url),
+          isUnsupported: Boolean(ev.message.is_unsupported),
+          adjuntos: (ev.message.attachments || []).map((a) => a?.type).filter(Boolean),
+        }));
+      }
+      if (ev.message.reply_to?.story && texto.trim()) {
         try {
           const rHist = await manejarRespuestaHistoria({
             messageId: ev.message.mid,
             senderId,
-            storyId: ev.message.reply_to.story.id,
+            storyId: ev.message.reply_to.story.id || '',
             texto,
           });
+          console.log('[INSTAGRAM DINAMICAS] Resultado historia:', JSON.stringify(rHist));
           if (rHist?.atendido) continue; // si no coincidió, sigue normal a Gavi
         } catch (err) {
           console.error('[INSTAGRAM DINAMICAS] Error en respuesta de historia:', err.message);

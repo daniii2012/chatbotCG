@@ -412,7 +412,7 @@ async function manejarRespuestaHistoria({ messageId = '', senderId = '', storyId
   const uid = String(senderId || '').trim();
   const sid = String(storyId || '').trim();
   const txt = String(texto || '').trim();
-  if (!uid || !sid || !txt) return { atendido: false, motivo: 'incompleto' };
+  if (!uid || !txt) return { atendido: false, motivo: 'incompleto' };
 
   // Seguridad Casa Gaviota: cualquier señal de crisis SIEMPRE pasa directo a Gavi
   if (esCrisisLocal(txt)) {
@@ -421,15 +421,15 @@ async function manejarRespuestaHistoria({ messageId = '', senderId = '', storyId
 
   const alm = almacenDinamicas();
   const candidatas = await alm.dinamicas.activasParaHistoria(sid);
-  if (!candidatas.length) return { atendido: false, motivo: 'sin_dinamica' };
+  if (!candidatas.length) return { atendido: false, motivo: 'sin_dinamica', almacen: alm.tipo, storyId: sid || null };
 
   // Prioridad: primero dinámicas específicas de esta historia, luego globales ('*story')
-  candidatas.sort((a, b) => (a.mediaId === sid ? -1 : b.mediaId === sid ? 1 : 0));
+  candidatas.sort((a, b) => (sid && a.mediaId === sid ? -1 : sid && b.mediaId === sid ? 1 : 0));
   const dinamica = candidatas.find((d) => coincideComentario(txt, d));
-  if (!dinamica) return { atendido: false, motivo: 'sin_coincidencia' };
+  if (!dinamica) return { atendido: false, motivo: 'sin_coincidencia', candidatas: candidatas.length };
 
   // Idempotencia persistente por messageId (en dinamicalogs con prefijo "story:")
-  const logKey = `story:${String(messageId || `${uid}:${sid}:${Date.now()}`)}`;
+  const logKey = `story:${String(messageId || `${uid}:${sid || 'nostoryid'}:${Date.now()}`)}`;
   const reg = await alm.logs.registrarComentarioUnico({
     commentId: logKey,
     dinamicaId: dinamica.id,

@@ -283,10 +283,11 @@ function almacenArchivo() {
         );
       },
       async activasParaHistoria(storyId) {
+        const sid = String(storyId || '').trim();
         const ahora = new Date();
         return clonar(leer().dinamicas).filter(
-          (d) => d.tipoOrigen === 'story'
-            && (d.mediaId === storyId || d.mediaId === '*story')
+          (d) => (d.tipoOrigen === 'story' || d.mediaId === '*story')
+            && ((sid && d.mediaId === sid) || d.mediaId === '*story')
             && estaVigente(d, ahora)
         );
       },
@@ -451,10 +452,12 @@ function almacenMongo() {
         return docs.filter((d) => estaVigente(d, ahora)).map(normDoc);
       },
       async activasParaHistoria(storyId) {
+        const sid = String(storyId || '').trim();
+        const mediaIds = sid ? [sid, '*story'] : ['*story'];
         const docs = await DinamicaInstagram.find({
           activa: true,
-          tipoOrigen: 'story',
-          mediaId: { $in: [storyId, '*story'] },
+          mediaId: { $in: mediaIds },
+          $or: [{ tipoOrigen: 'story' }, { mediaId: '*story' }],
         }).lean();
         const ahora = new Date();
         return docs.filter((d) => estaVigente(d, ahora)).map(normDoc);
