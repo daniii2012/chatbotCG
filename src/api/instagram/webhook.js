@@ -3,7 +3,7 @@ const router = express.Router();
 const { verifySignature } = require('../shared/verifySignature');
 const { plantillaBoton } = require('../../utils/enlaces');
 const { responder, yaProcesado, descargarImagen, enviarConBotones, clasificarAdjuntos } = require('../shared/canal');
-const { manejarComentario, manejarPostbackDinamica, esPostbackDinamica } = require('./dinamicas');
+const { manejarComentario, manejarRespuestaHistoria, manejarPostbackDinamica, esPostbackDinamica } = require('./dinamicas');
 
 // Meta verifica el webhook con este GET (se configura en developers.facebook.com)
 router.get('/', (req, res) => {
@@ -75,6 +75,21 @@ async function manejar(body) {
       if (!texto.trim() && !imagenUrl && !audio) {
         console.log('[INSTAGRAM] Ignorado: mención, etiqueta u otro adjunto que no se contesta.');
         continue;
+      }
+
+      // 3. Respuesta a una Historia de IG: solo se intercepta si coincide con una dinámica activa de historias
+      if (ev.message.reply_to?.story?.id && texto.trim()) {
+        try {
+          const rHist = await manejarRespuestaHistoria({
+            messageId: ev.message.mid,
+            senderId,
+            storyId: ev.message.reply_to.story.id,
+            texto,
+          });
+          if (rHist?.atendido) continue; // si no coincidió, sigue normal a Gavi
+        } catch (err) {
+          console.error('[INSTAGRAM DINAMICAS] Error en respuesta de historia:', err.message);
+        }
       }
 
       // "ig_" separa las sesiones de Instagram de las de otros canales

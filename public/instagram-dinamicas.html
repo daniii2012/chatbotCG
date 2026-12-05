@@ -611,8 +611,31 @@
       outline: none;
     }
 
-    .ig-search:focus {
+    .ig-search:focus,
+    .ig-filter-select:focus {
       border-color: var(--teal);
+    }
+
+    .ig-toolbar-right {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      flex: 1;
+      justify-content: flex-end;
+      min-width: 240px;
+    }
+
+    .ig-filter-select {
+      padding: 9px 12px;
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      font-family: inherit;
+      font-size: 0.85rem;
+      color: var(--text);
+      background: #fff;
+      outline: none;
+      cursor: pointer;
     }
 
     /* Miniatura / Portada (soporta imagen real de IG + degradado de respaldo) */
@@ -1897,8 +1920,17 @@
                   <button type="button" class="ig-tab" data-feed-filtro="sin"
                     onclick="IG_DINAMICAS.filtrarFeed('sin', this)">Sin dinámica</button>
                 </div>
-                <input type="text" id="igFeedBusqueda" class="ig-search"
-                  placeholder="Buscar por descripción o palabra clave..." oninput="IG_DINAMICAS.renderFeed()">
+                <div class="ig-toolbar-right">
+                  <select id="igFeedTipo" class="ig-filter-select" aria-label="Filtrar por tipo de publicación"
+                    onchange="IG_DINAMICAS.renderFeed()">
+                    <option value="todos">Todos los tipos</option>
+                    <option value="POST">Posts (Fotos)</option>
+                    <option value="VIDEO">Reels / Videos</option>
+                    <option value="CARRUSEL">Carruseles</option>
+                  </select>
+                  <input type="text" id="igFeedBusqueda" class="ig-search"
+                    placeholder="Buscar por descripción o palabra clave..." oninput="IG_DINAMICAS.renderFeed()">
+                </div>
               </div>
 
               <div id="igFeedLoading" class="ig-skeleton-grid ig-hidden">
@@ -1984,8 +2016,20 @@
                   <button type="button" class="ig-tab" data-filtro="pausadas"
                     onclick="IG_DINAMICAS.filtrar('pausadas', this)">Pausadas</button>
                 </div>
-                <input type="text" id="igBusqueda" class="ig-search" placeholder="Buscar por nombre o palabra clave..."
-                  oninput="IG_DINAMICAS.renderLista()">
+                <div class="ig-toolbar-right">
+                  <select id="igListaOrigen" class="ig-filter-select" aria-label="Filtrar por publicación o historia"
+                    onchange="IG_DINAMICAS.renderLista()">
+                    <option value="todos">Publicaciones e Historias</option>
+                    <option value="post">Solo Publicaciones (todas)</option>
+                    <option value="story">Solo Historias</option>
+                    <option value="POST">Posts (Fotos)</option>
+                    <option value="VIDEO">Reels / Videos</option>
+                    <option value="CARRUSEL">Carruseles</option>
+                    <option value="GLOBAL">Globales</option>
+                  </select>
+                  <input type="text" id="igBusqueda" class="ig-search" placeholder="Buscar por nombre o palabra clave..."
+                    oninput="IG_DINAMICAS.renderLista()">
+                </div>
               </div>
 
               <div id="igLista" class="ig-list"></div>
@@ -3144,16 +3188,26 @@
         renderFeed();
       }
 
+      function categoriaMedia(post) {
+        const raw = String(post?.mediaTypeRaw || post?.mediaType || '').toUpperCase();
+        if (raw.includes('CAROUSEL') || raw.includes('CARRUSEL')) return 'CARRUSEL';
+        if (raw.includes('VIDEO') || raw.includes('REEL')) return 'VIDEO';
+        if (raw.includes('GLOBAL')) return 'GLOBAL';
+        return 'POST';
+      }
+
       function renderFeed() {
         const grid = $('igFeedGrid');
         const moreWrap = $('igFeedMoreWrap');
         if (estadoConexion === 'loading') return;
 
         const q = norm($('igFeedBusqueda')?.value || '');
+        const tipoSel = $('igFeedTipo')?.value || 'todos';
         const filtrados = postsCuenta.filter((p) => {
           const din = dinamicaDePost(p.id);
           if (filtroFeed === 'con' && !din) return false;
           if (filtroFeed === 'sin' && din) return false;
+          if (tipoSel !== 'todos' && categoriaMedia(p) !== tipoSel) return false;
           if (!q) return true;
           const txt = norm(`${p.tituloCorto} ${p.caption} ${din ? din.nombre + ' ' + (din.palabrasClave || []).join(' ') : ''}`);
           return txt.includes(q);
@@ -3417,11 +3471,17 @@
 
       function renderLista() {
         const q = norm($('igBusqueda')?.value || '');
+        const origenSel = $('igListaOrigen')?.value || 'todos';
         const filtradas = dinamicas.filter((d) => {
           if (filtroLista === 'activas' && !d.activa) return false;
           if (filtroLista === 'pausadas' && d.activa) return false;
+          const esStory = d.tipoOrigen === 'story' || d.mediaId === '*story';
+          const post = obtenerPost(d.mediaId, d.mediaInfo, esStory ? 'story' : 'post');
+          if (origenSel === 'post' && esStory) return false;
+          if (origenSel === 'story' && !esStory) return false;
+          if (origenSel === 'GLOBAL' && d.mediaId !== '*' && d.mediaId !== '*story') return false;
+          if (['POST', 'VIDEO', 'CARRUSEL'].includes(origenSel) && (esStory || categoriaMedia(post) !== origenSel)) return false;
           if (!q) return true;
-          const post = obtenerPost(d.mediaId, d.mediaInfo);
           const texto = norm(`${d.nombre} ${(d.palabrasClave || []).join(' ')} ${post.tituloCorto}`);
           return texto.includes(q);
         });

@@ -5,7 +5,7 @@
 // ═══════════════════════════════════════════════════════════════
 const express = require('express');
 const { auth, registrarCambio } = require('../admin/auth');
-const { listarPublicacionesInstagram } = require('./posts');
+const { listarPublicacionesInstagram, listarHistoriasInstagram } = require('./posts');
 const { almacenDinamicas, validarDinamica } = require('../../db/dinamicas');
 
 const router = express.Router();
@@ -15,6 +15,24 @@ router.get('/posts', auth(), async (req, res) => {
   const resultado = await listarPublicacionesInstagram({
     limit: req.query.limit,
     after: req.query.after || '',
+    refresh: req.query.refresh === '1' || req.query.refresh === 'true',
+  });
+  if (!resultado.ok) {
+    const status = resultado.codigo === 'FALTA_TOKEN' ? 503 : 502;
+    return res.status(status).json({
+      success: false,
+      codigo: resultado.codigo,
+      error: resultado.error,
+      detalleMeta: resultado.detalleMeta || null,
+    });
+  }
+  res.json({ success: true, ...resultado });
+});
+
+// GET /api/admin/instagram/stories — Historias activas (últimas 24 horas)
+router.get('/stories', auth(), async (req, res) => {
+  const resultado = await listarHistoriasInstagram({
+    limit: req.query.limit,
     refresh: req.query.refresh === '1' || req.query.refresh === 'true',
   });
   if (!resultado.ok) {

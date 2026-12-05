@@ -13,6 +13,15 @@
 //  - NUNCA toca las sesiones ni los flujos del chatbot Gavi
 // ═══════════════════════════════════════════════════════════════
 const { almacenDinamicas, normalizarPalabra, DEFAULT_MAX_REINTENTOS } = require('../../db/dinamicas');
+const { esRiesgoInmediato } = require('../../utils/validators');
+const { DATOS } = require('../../config/datos');
+
+function esCrisisLocal(texto) {
+  if (esRiesgoInmediato(texto)) return true;
+  const norm = String(texto || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const frases = Array.isArray(DATOS?.palabrasEmergencia) ? DATOS.palabrasEmergencia : [];
+  return frases.some((f) => f && norm.includes(f));
+}
 
 const GRAPH_VERSION = 'v23.0';
 const PREFIJO_POSTBACK = 'DINAMICA:';
@@ -373,7 +382,97 @@ async function manejarComentario(value) {
   return { atendido: true, dinamicaId: dinamica.id };
 }
 
-// ─── 2. Entrada desde webhook: clic en botón postback de dinámica ───
+async function enviarMensajeNoSigue(recipient, dinamica, { esReintento = false } = {}) {
+  const textoBase = dinamica.mensajeNoSigue
+    || '¡Casi listo! Antes de enviarte el enlace, síguenos en @casagaviota y toca aquí para verificar 💜';
+  const textoConAviso = esReintento
+    ? `${textoBase}\n\n(A veces Instagram tarda unos segundos en actualizarlo; intenta tocar el botón de nuevo.)`
+    : textoBase;
+
+  const botonesNoSigue = [];
+  if (dinamica.mostrarBotonPerfil !== false) {
+    const { username } = await obtenerCuentaPropia();
+    botonesNoSigue.push({
+      type: 'web_url',
+      url: `https://www.instagram.com/${username || 'casagaviota'}/`,
+      title: String(dinamica.textoBotonPerfil || 'Ir al perfil 💜').slice(0, 20),
+    });
+  }
+  botonesNoSigue.push({
+    type: 'postback',
+    title: String(dinamica.textoBotonReintentar || 'Ya los sigo ✅').slice(0, 20),
+    payload: `${PREFIJO_POSTBACK}RETRY:${dinamica.id}`,
+  });
+
+  return enviarDM(recipient, plantillaBotones(textoConAviso, botonesNoSigue));
+}
+
+// ─── 2. Entrada desde webhook: respuesta a una Historia de Instagram ───
+async function manejarRespuestaHistoria({ messageId = '', senderId = '', storyId = '', texto = '' } = {}) {
+  const uid = String(senderId || '').trim();
+  const sid = String(storyId || '').trim();
+  const txt = String(texto || '').trim();
+  if (!uid || !sid || !txt) return { atendido: false, motivo: 'incompleto' };
+
+  // Seguridad Casa Gaviota: cualquier señal de crisis SIEMPRE pasa directo a Gavi
+  if (esCrisisLocal(txt)) {
+    return { atendido: false, motivo: 'crisis_para_gavi' };
+  }
+
+  const alm = almacenDinamicas();
+  const candidatas = await alm.dinamicas.activasParaHistoria(sid);
+  if (!candidatas.length) return { atendido: false, motivo: 'sin_dinamica' };
+
+  // Prioridad: primero dinámicas específicas de esta historia, luego globales ('*story')
+  candidatas.sort((a, b) => (a.mediaId === sid ? -1 : b.mediaId === sid ? 1 : 0));
+  const dinamica = candidatas.find((d) => coincideComentario(txt, d));
+  if (!dinamica) return { atendido: false, motivo: 'sin_coincidencia' };
+
+  // Idempotencia persistente por messageId (en dinamicalogs con prefijo "story:")
+  const logKey = `story:${String(messageId || `${uid}:${sid}:${Date.now()}`)}`;
+  const reg = await alm.logs.registrarComentarioUnico({
+    commentId: logKey,
+    dinamicaId: dinamica.id,
+    igUserId: uid,
+    estado: dinamica.pedirSeguir ? 'verificando_historia' : 'enviando_directo',
+  });
+  if (reg.duplicado) return { atendido: true, motivo: 'duplicado' };
+
+  await alm.dinamicas.incrementarStat(dinamica.id, 'comentarios');
+
+  const recipient = { id: uid };
+  let entregarAhora = !dinamica.pedirSeguir;
+
+  // Al responder una historia el usuario ya inició el DM -> podemos consultar seguimiento de inmediato
+  if (dinamica.pedirSeguir) {
+    const verif = await consultarSiSigue(uid);
+    entregarAhora = Boolean(verif.ok && verif.sigue);
+  }
+
+  if (entregarAhora) {
+    const ok = await enviarEntregaFinal(recipient, dinamica, { esPrivateReplyUnico: false });
+    if (ok) {
+      await alm.dinamicas.incrementarStat(dinamica.id, 'dmsEnviados');
+      await alm.dinamicas.incrementarStat(dinamica.id, 'entregas');
+      await alm.logs.actualizarPorComentario(logKey, { estado: 'entregado' });
+    } else {
+      await alm.logs.actualizarPorComentario(logKey, { estado: 'error_dm' });
+    }
+    return { atendido: true, dinamicaId: dinamica.id, estado: 'entregado' };
+  }
+
+  // No nos sigue: enviamos directo "¡Casi listo!" con botón al perfil + "Ya los sigo ✅"
+  const okNoSigue = await enviarMensajeNoSigue(recipient, dinamica, { esReintento: false });
+  if (okNoSigue) {
+    await alm.dinamicas.incrementarStat(dinamica.id, 'dmsEnviados');
+    await alm.logs.actualizarPorComentario(logKey, { estado: 'no_sigue', intentosVerificacion: 0 });
+  } else {
+    await alm.logs.actualizarPorComentario(logKey, { estado: 'error_dm' });
+  }
+  return { atendido: true, dinamicaId: dinamica.id, estado: 'no_sigue' };
+}
+
+// ─── 3. Entrada desde webhook: clic en botón postback de dinámica ───
 function esPostbackDinamica(payload) {
   return typeof payload === 'string' && payload.startsWith(PREFIJO_POSTBACK);
 }
@@ -444,28 +543,7 @@ async function manejarPostbackDinamica(senderId, payload) {
     return completarEntrega('entregado_cortesia');
   }
 
-  const textoBase = dinamica.mensajeNoSigue
-    || '¡Casi listo! Antes de enviarte el enlace, síguenos en @casagaviota y toca aquí para verificar 💜';
-  const textoConAviso = accion === 'RETRY'
-    ? `${textoBase}\n\n(A veces Instagram tarda unos segundos en actualizarlo; intenta tocar el botón de nuevo.)`
-    : textoBase;
-
-  const botonesNoSigue = [];
-  if (dinamica.mostrarBotonPerfil !== false) {
-    const { username } = await obtenerCuentaPropia();
-    botonesNoSigue.push({
-      type: 'web_url',
-      url: `https://www.instagram.com/${username || 'casagaviota'}/`,
-      title: String(dinamica.textoBotonPerfil || 'Ir al perfil 💜').slice(0, 20),
-    });
-  }
-  botonesNoSigue.push({
-    type: 'postback',
-    title: String(dinamica.textoBotonReintentar || 'Ya los sigo ✅').slice(0, 20),
-    payload: `${PREFIJO_POSTBACK}RETRY:${dinamica.id}`,
-  });
-
-  await enviarDM(recipient, plantillaBotones(textoConAviso, botonesNoSigue));
+  await enviarMensajeNoSigue(recipient, dinamica, { esReintento: accion === 'RETRY' });
 
   return { atendido: true, estado: 'no_sigue', intentos, maxIntentos };
 }
@@ -477,6 +555,7 @@ function _resetEstadoInterno() {
 
 module.exports = {
   manejarComentario,
+  manejarRespuestaHistoria,
   manejarPostbackDinamica,
   esPostbackDinamica,
   coincideComentario,
